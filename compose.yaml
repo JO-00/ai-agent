@@ -1,0 +1,109 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/compose-spec/compose-spec/master/schema/compose-spec.json
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    networks: [control_plane]
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  vector-db:
+    image: qdrant/qdrant:latest
+    networks: [control_plane]
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+  outbound-proxy:
+    build: ./outbound-proxy
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      OUTBOUND_PROXY_TOKEN: ${OUTBOUND_PROXY_TOKEN:-}
+      ALLOWED_EGRESS_HOSTS: api.openai.com,generativelanguage.googleapis.com,api.anthropic.com
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    networks: [control_plane]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    
+
+
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy:lts
+    read_only: true
+    ports:
+      - 2375:2375 # temporary
+    tmpfs:
+      - /tmp # needed for haproxy runtime config in read-only rootfs
+      - /run:rw,nosuid,nodev,size=16m
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      LOG_LEVEL: info
+      EVENTS: "1"
+      PING: "1"
+      VERSION: "1"
+      CONTAINERS: "1"
+      IMAGES: "1"
+      NETWORKS: "1"
+      POST: "1"      # required for pool lifecycle; tighten further if you move to a brokered runner
+      EXEC: "1"
+      AUTH: "0"
+      SECRETS: "0"
+      VOLUMES: "0"
+      SWARM: "0"
+    networks:
+      - docker_api
+      - control_plane
+    # No published ports to the host
+
+  sandbox-pool:
+    build: ./sandbox-pool
+    environment:
+      DOCKER_HOST: tcp://socket-proxy:2375
+      SANDBOX_NETWORK: sandbox_net
+    depends_on:
+      - socket-proxy
+    networks:
+      - docker_api
+
+  agent:
+    build: ./agent
+    environment:
+      POOL_URL: ${POOL_URL}
+      OUTBOUND_PROXY_URL: ${OUTBOUND_PROXY_URL}
+      DATABASE_URL: ${DATABASE_URL}
+    restart: unless-stopped
+    depends_on:
+      - sandbox-pool
+      - outbound-proxy
+      - postgres
+      - vector-db
+    networks:
+      - control_plane
+      - docker_api
+    ports:
+      - 8080:8080
+
+networks:
+  control_plane:
+    driver: bridge
+  docker_api:
+    driver: bridge
+    internal: true
+  sandbox_net:
+    name: sandbox_net
+    driver: bridge
+    internal: true # zero external egress for sibling workers
+
+volumes:
+  pg_data:
+  qdrant_data:
