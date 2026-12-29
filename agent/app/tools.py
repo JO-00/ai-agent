@@ -56,52 +56,46 @@ class ToolRegistry:
             },
             "egress": {},
         }
+    def list_pointer_paths(self) -> list[str]:
+        return list(self.TREE.keys())
 
-    def discover_paths(self, paths: list[str]) -> dict[str, Any]:
+
+    def discover_paths(self, paths: list[str]) -> dict[str, ToolDefinition]:
         self._markov.record("pointer_discover")
-        discovered: list[dict[str, str]] = []
+        discovered: dict[str, ToolDefinition] = {}
+
         for path in paths:
             clean = path.strip("/")
             if clean in self.TREE:
                 for tool in self._bags.get(clean, {}).values():
-                    discovered.append({"path": tool.path, "description": tool.description})
-            else:
-                parts = clean.split("/", 1)
-                if len(parts) == 2 and parts[1] in self._bags.get(parts[0], {}):
-                    tool = self._bags[parts[0]][parts[1]]
-                    discovered.append({"path": tool.path, "description": tool.description})
-        return {"paths_requested": paths, "tools": discovered}
+                    discovered[tool.path] = tool
+                continue
+
+            parts = [p for p in clean.split("/") if p]
+            if len(parts) >= 2:
+                bag_path = "/".join(parts[:-1])
+                tool_name = parts[-1]
+                tool = self._bags.get(bag_path, {}).get(tool_name)
+                if tool:
+                    discovered[tool.path] = tool
+
+        return discovered
+
 
     def select_tools(
         self,
-        requested_paths: list[str],
+        requested_paths: list[str],  # list of bag (leaf-parent) paths
         *,
         primary_model: str,
         fallback_model: str,
     ) -> tuple[list[ToolDefinition], str]:
-        selected: list[ToolDefinition] = []
-        seen: set[str] = set()
-        for raw_path in requested_paths:
-            clean = raw_path.strip("/")
-            bag = self._bags.get(clean)
-            if bag is not None:
-                for t in bag.values():
-                    if t.path not in seen:
-                        selected.append(t)
-                        seen.add(t.path)
-            else:
-                parts = clean.split("/", 1)
-                if len(parts) == 2:
-                    t = self._bags.get(parts[0], {}).get(parts[1])
-                    if t and t.path not in seen:
-                        selected.append(t)
-                        seen.add(t.path)
+        discovered = self.discover_paths(requested_paths)
+        tools_discovered = list({t.path: t for t in discovered.values()}.values())
 
-        model_used = primary_model
-        if len(selected) > self._max_tools_per_turn:
-            selected = selected[: self._max_tools_per_turn]
-            model_used = fallback_model
-        return selected, model_used
+        if len(tools_discovered) > self._max_tools_per_turn:
+            return tools_discovered[: self._max_tools_per_turn], fallback_model
+
+        return tools_discovered, primary_model
 
     async def execute(
         self,
@@ -113,19 +107,26 @@ class ToolRegistry:
         profile_id: str,
     ) -> dict[str, Any]:
         clean = tool_path.strip("/")
-        parts = clean.split("/", 1)
-        if len(parts) != 2 or parts[1] not in self._bags.get(parts[0], {}):
+        parts = [p for p in clean.split("/") if p]
+        if len(parts) < 2:
             return {"error": f"Unknown tool path: {tool_path}"}
-        tool = self._bags[parts[0]][parts[1]]
+
+        bag_path = "/".join(parts[:-1])
+        tool_name = parts[-1]
+        tool = self._bags.get(bag_path, {}).get(tool_name)
+        if tool is None:
+            return {"error": f"Unknown tool path: {tool_path}"}
+
         self._markov.record(f"tool:{tool.path}")
-        return await tool.handler(
-            {
-                **arguments,
-                "_tenant_id": tenant_id,
-                "_conversation_id": conversation_id,
-                "_profile_id": profile_id,
-            }
-        )
+
+        payload = {
+            **arguments,
+            "_tenant_id": tenant_id,
+            "_conversation_id": conversation_id,
+            "_profile_id": profile_id,
+        }
+        return await tool.handler(payload)
+
 
     async def _handle_python_exec(self, args: dict[str, Any]) -> dict[str, Any]:
         cmd = args.get("cmd") or ["python3", "-c", "print('hello')"]

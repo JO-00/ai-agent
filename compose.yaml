@@ -26,9 +26,14 @@ services:
     build: ./outbound-proxy
     environment:
       DATABASE_URL: ${DATABASE_URL}
-      OUTBOUND_PROXY_TOKEN: ${OUTBOUND_PROXY_TOKEN:-}
-      ALLOWED_EGRESS_HOSTS: api.openai.com,generativelanguage.googleapis.com,api.anthropic.com
+      OUTBOUND_PROXY_TOKEN: ${OUTBOUND_PROXY_TOKEN:?set OUTBOUND_PROXY_TOKEN}
+      ALLOWED_EGRESS_HOSTS: api.openai.com,generativelanguage.googleapis.com,api.anthropic.com,host.docker.internal
+      ALLOWED_HTTP_EGRESS_HOSTS : ${ALLOWED_HTTP_EGRESS_HOSTS}
+      ALLOW_INSECURE_NO_AUTH : ${ALLOW_INSECURE_NO_AUTH}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OLLAMA_TIMEOUT_SEC : ${OLLAMA_TIMEOUT_SEC}
+    extra_hosts:
+      - host.docker.internal:host-gateway
     networks: [control_plane]
     depends_on:
       postgres:
@@ -80,7 +85,13 @@ services:
     environment:
       POOL_URL: ${POOL_URL}
       OUTBOUND_PROXY_URL: ${OUTBOUND_PROXY_URL}
+      OUTBOUND_PROXY_TOKEN : ${OUTBOUND_PROXY_TOKEN}
       DATABASE_URL: ${DATABASE_URL}
+      USE_OUTBOUND_PROXY : ${USE_OUTBOUND_PROXY}
+      APP_ENV : ${APP_ENV}
+      OLLAMA_TIMEOUT_SEC : ${OLLAMA_TIMEOUT_SEC}
+    extra_hosts:
+      - host.docker.internal:host-gateway
     restart: unless-stopped
     depends_on:
       - sandbox-pool

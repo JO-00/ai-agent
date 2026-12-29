@@ -11,7 +11,7 @@ class ChatRequest(BaseModel):
     tenant_id: str = Field(min_length=1, max_length=128)
     message: str = Field(min_length=1, max_length=32_000)
     profile_id: str = Field(default="python-default", max_length=64)
-    provider: Literal["openai", "gemini", "anthropic"] = "gemini"
+    provider: Literal["openai", "gemini", "anthropic","ollama"] = "ollama"
     model: str = Field(default="gemini-2.5-flash", max_length=128)
     fallback_model: str = Field(default="gemini-2.5-flash-lite", max_length=128)
     max_tool_calls: int = Field(default=6, ge=1, le=20)

@@ -94,10 +94,10 @@ class MemoryStore:
         dsn: str | None = None,
         qdrant_url: str | None = None,
         collection_name: str = "agent_chunks",
-        rolling_window: int = 16,
+        rolling_window: int = 16, # meaning we only hand to the model the last N chunks
     ) -> None:
-        self._dsn = dsn or os.getenv("DATABASE_URL", "")
-        self._qdrant_url = (qdrant_url or os.getenv("QDRANT_URL", "http://vector-db:6333")).rstrip("/")
+        self._dsn = dsn or os.getenv("DATABASE_URL")
+        self._qdrant_url = (qdrant_url or os.getenv("QDRANT_URL")).rstrip("/")
         self._collection = collection_name
         self._rolling_window = rolling_window
         self._local_chunks: dict[tuple[str, str], deque[MemoryChunk]] = defaultdict(
@@ -129,7 +129,7 @@ class MemoryStore:
         except httpx.HTTPError:
             pass
 
-    async def append_chunk(
+    async def append_chunk( # given a chunk of memory, store it in both postgres and qdrant
         self,
         *,
         tenant_id: str,
@@ -201,7 +201,7 @@ class MemoryStore:
 
         return chunk
 
-    def rolling_window_chunks(self, tenant_id: str, conversation_id: str) -> list[dict[str, Any]]:
+    def rolling_window_chunks(self, tenant_id: str, conversation_id: str) -> list[dict[str, Any]]: # returns last N chunks of a specific tenant,convo tuple
         buf = self._local_chunks[(tenant_id, conversation_id)]
         sliced = list(buf)[-self._rolling_window :]
         now = datetime.now(timezone.utc)

@@ -3,13 +3,13 @@ from __future__ import annotations
 import base64
 from typing import Any
 
-import httpx
+import httpx,os
 
 
 class OutboundProxyClient:
     def __init__(self, base_url: str, token: str = "", timeout_sec: float = 60.0) -> None:
         self._base_url = base_url.rstrip("/")
-        self._token = token
+        self._token = token # this is basically inner cluster auth (pods to pods)
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_sec))
 
     async def close(self) -> None:
@@ -21,15 +21,15 @@ class OutboundProxyClient:
             headers["Authorization"] = f"Bearer {self._token}"
         return headers
 
-    async def forward(
+    async def forward( # give model input to a proxy who validates and could potentially relay it to destinated model
         self,
         *,
-        tenant_id: str,
-        provider: str,
-        url: str,
-        body: dict[str, Any],
+        tenant_id: str, # proxy looks up db checks if user exhausted his credits etc
+        provider: str, # ollama, openai etc
+        url: str, # provider api url
+        body: dict[str, Any], # model, messages, tool calls, will be forwarded to proxy who gives it to model
         method: str = "POST",
-        headers: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None, # like X-Request-ID it permits correlation between client and server logs
     ) -> dict[str, Any]:
         resp = await self._client.request(
             "POST",
@@ -43,9 +43,55 @@ class OutboundProxyClient:
                 "headers": headers or {},
                 "body": body,
             },
+            timeout=httpx.Timeout(connect=10.0, read=1000, write=30.0, pool=10.0),
         )
         resp.raise_for_status()
         return resp.json()
+    
+    async def complete_plan(
+        self,
+        *,
+        tenant_id: str,
+        provider: str,
+        url: str,
+        model: str,
+        fallback_model: str | None,
+        message: str,
+        retrieved_chunks: list[str],
+        available_paths: list[str],
+        max_tool_calls: int,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        body = {
+            "model": model,
+            "fallback_model": fallback_model,
+            "max_tool_calls": max_tool_calls,
+            "available_paths": available_paths,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "Return strict JSON with keys: pointer_paths (list[str]), "
+                        "tool_calls (list[{path, name, arguments}]), assistant_prefix (str). "
+                        "Only pick paths from available_paths."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": message,
+                    "context": retrieved_chunks,
+                },
+            ],
+        }
+        headers = {"X-Request-ID": request_id} if request_id else None
+        return await self.forward(
+            tenant_id=tenant_id,
+            provider=provider,
+            url=url,
+            body=body,
+            headers=headers,
+        )
+
 
 
 class SandboxPoolClient:

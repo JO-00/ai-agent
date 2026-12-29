@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import psycopg
 
+logger = logging.getLogger("outbound_proxy.db")
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS egress_audit (
@@ -62,5 +65,7 @@ class AuditStore:
                     ),
                 )
         except Exception:
-            # Never drop the proxy response if audit logging hiccups; surface in logs
-            pass
+            logger.exception("Failed to write egress_audit row for tenant=%s", tenant_id)
+
+    async def record_async(self, **kwargs) -> None:
+        await asyncio.to_thread(self.record, **kwargs)
